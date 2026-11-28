@@ -21,6 +21,7 @@ fi
 [[ -r $STATE_FILE ]] || exit 0
 state_dir=$(dirname "$STATE_FILE")
 failed_file="$state_dir/update-failed"
+update_log="$state_dir/update.log"
 exec 9>"$state_dir/update.lock"
 if ! flock -n 9; then
     log "another update is already running, skipping"
@@ -49,6 +50,10 @@ as_owner() {
     runuser -u "$owner" -- env -i HOME="$home" USER="$owner" LOGNAME="$owner" PATH="$home/.local/bin:/usr/local/bin:/usr/bin:/bin" \
         LANG="${LANG:-C.UTF-8}" XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
         "${GIT_ENV[@]}" "$@"
+}
+
+notification_runner() {
+    as_owner "$@"
 }
 
 dependency_versions() {
@@ -132,8 +137,10 @@ fi
 inputs="$(git_owner rev-parse HEAD) $fingerprint"
 if [[ $(cat "$failed_file" 2>/dev/null) == "$inputs" ]]; then
     log "last update failed for these inputs, skipping; run ./install.sh to retry"
+    notify_update_skipped "$checkout" "$update_log"
     exit 0
 fi
+exec > >(tee "$update_log") 2>&1
 status=0
 if [[ $EUID -eq 0 ]]; then
     (cd "$checkout" && "$checkout/install.sh" --system-update-root --owner "$owner") || status=1
@@ -148,6 +155,7 @@ fi
 if [[ $status -ne 0 ]]; then
     printf '%s\n' "$inputs" >"$failed_file"
     log "the update failed, it will not be retried until the source or its dependencies change"
+    notify_update_failed "$checkout" "$update_log"
 else
     rm -f "$failed_file"
     printf '%s\n' "$fingerprint" >"$built_file"
